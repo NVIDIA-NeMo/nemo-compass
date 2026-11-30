@@ -4,6 +4,7 @@
 """Phoenix REST envelopes exercise complete retrieval and OpenInference mapping."""
 
 import copy
+import os
 from datetime import datetime, timezone
 
 import httpx
@@ -97,6 +98,20 @@ def config(**kwargs):
 
 def normalize(rows):
     return _normalize_trace("trace-a", [_PhoenixSpan.model_validate(row) for row in rows])
+
+
+def transport(respond, base_url="http://phoenix.test/space/"):
+    def dispatch(request):
+        if request.url.path.endswith("/arize_phoenix_version"):
+            return httpx.Response(200, text="17.23.0")
+        return respond(request)
+
+    key = os.environ.get("PHOENIX_API_KEY")
+    return httpx.Client(
+        base_url=base_url,
+        headers={"Authorization": f"Bearer {key}"} if key else {},
+        transport=httpx.MockTransport(dispatch),
+    )
 
 
 def page(data, cursor=None):
@@ -222,6 +237,7 @@ def test_complete_trace_pagination_annotations_and_newest_conversation_limit(mon
                 ]
             )
         assert resource == "span_annotations"
+        assert "exclude_annotation_names" not in params
         if "null" not in params.get_list("span_ids"):
             return page([])
         return page(
@@ -236,7 +252,7 @@ def test_complete_trace_pagination_annotations_and_newest_conversation_limit(mon
             None if cursor else "ann-next",
         )
 
-    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+    with transport(respond) as client:
         loader = PhoenixTraceLoader(config(max_traces=1), client)
         (conversation,) = loader.load()
     assert conversation.id == "session:session-one"
@@ -280,7 +296,7 @@ def test_pagination_empty_and_sanitized_failures(monkeypatch, failure):
             return page([{"trace_id": "secret"}])
         return page([], "repeated" if failure == "repeated-cursor" else None)
 
-    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+    with transport(respond) as client:
         loader = PhoenixTraceLoader(config(), client)
         if failure == "empty":
             assert loader.load().trace_count == 0
@@ -361,7 +377,7 @@ def test_endpoint_environment_and_invalid_urls(monkeypatch):
         urls.append(str(request.url))
         return page([])
 
-    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+    with transport(respond, base_url="http://phoenix.test/env-prefix/") as client:
         source = PhoenixTraceConfig(project="project id", from_timestamp=START, to_timestamp=END)
         assert PhoenixTraceLoader(source, client).load().trace_count == 0
         assert urls[0].startswith("http://phoenix.test/env-prefix/v1/projects/project%20id/traces?")
@@ -392,7 +408,7 @@ def test_batches_complete_selection_without_losing_traces_or_order():
             return page([span(f"span-{key}", trace=key, kind="LLM") for key in reversed(selected)])
         return page([])
 
-    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+    with transport(respond) as client:
         snapshot = PhoenixTraceLoader(config(max_traces=100), client).load()
     assert [trace.id for trace in snapshot] == identifiers
     assert batches == [identifiers[:50], identifiers[50:]]
@@ -400,8 +416,22 @@ def test_batches_complete_selection_without_losing_traces_or_order():
 
 def test_rejects_conflicting_repeated_trace_summaries():
     changed = {**summary("trace-a"), "end_time": "2026-11-03T00:00:00Z"}
-    with httpx.Client(
-        transport=httpx.MockTransport(lambda request: page([summary("trace-a"), changed]))
-    ) as client:
+    with transport(lambda request: page([summary("trace-a"), changed])) as client:
         with pytest.raises(PhoenixTraceLoadError, match="Conflicting"):
+            PhoenixTraceLoader(config(), client).load()
+
+
+def test_missing_optional_client_has_install_guidance(monkeypatch):
+    import builtins
+
+    original_import = builtins.__import__
+
+    def without_phoenix(name, *args, **kwargs):
+        if name == "phoenix.client":
+            raise ModuleNotFoundError("phoenix.client")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_phoenix)
+    with transport(lambda request: pytest.fail("SDK import must fail before requests")) as client:
+        with pytest.raises(PhoenixTraceLoadError, match=r"nemo-compass\[phoenix\]"):
             PhoenixTraceLoader(config(), client).load()

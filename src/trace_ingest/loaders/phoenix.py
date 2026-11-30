@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Read complete OpenInference traces from the Phoenix REST API."""
+"""Read complete OpenInference traces using the optional Phoenix client."""
 
 from __future__ import annotations
 
@@ -10,11 +10,12 @@ import json
 import math
 import os
 import re
-from collections.abc import Iterator
+import sys
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -38,6 +39,9 @@ from trace_ingest.models import (
     TraceSnapshot,
 )
 from trace_ingest.source_links import validate_source_url
+
+if TYPE_CHECKING:
+    from phoenix.client import Client
 
 PHOENIX_DEFAULT_MAX_TRACES = 100
 _PAGE_SIZE = 100
@@ -131,7 +135,7 @@ class PhoenixTraceLoader:
     """Discover traces, then fetch all spans and annotations of each selected trace."""
 
     config: PhoenixTraceConfig
-    client: httpx.Client | None = field(default=None, repr=False)
+    http_client: httpx.Client | None = field(default=None, repr=False)
     _snapshot: TraceSnapshot | None = field(default=None, init=False, repr=False)
     _base_url: str = field(default="", init=False)
 
@@ -147,11 +151,13 @@ class PhoenixTraceLoader:
             parsed = urlsplit(self._base_url)
             if parsed.scheme not in {"http", "https"} or parsed.query or parsed.fragment:
                 raise ValueError("Phoenix base_url must be an HTTP(S) base URL")
-            if self.client is not None:
-                snapshot = self._load(self.client, headers)
+            if self.http_client is not None:
+                snapshot = self._with_client(self.http_client)
             else:
-                with httpx.Client(timeout=60) as client:
-                    snapshot = self._load(client, headers)
+                with httpx.Client(
+                    base_url=self._base_url + "/", headers=headers, timeout=60
+                ) as transport:
+                    snapshot = self._with_client(transport)
         except PhoenixTraceLoadError:
             raise
         except httpx.HTTPStatusError as error:
@@ -168,47 +174,42 @@ class PhoenixTraceLoader:
         self._snapshot = snapshot
         return snapshot
 
-    def _pages(
-        self,
-        client: httpx.Client,
-        headers: dict[str, str],
-        resource: str,
-        params: dict[str, Any],
-    ) -> Iterator[dict[str, JsonValue]]:
-        url = f"{self._base_url}/v1/projects/{quote(self.config.project, safe='')}/{resource}"
-        query = {"limit": _PAGE_SIZE, **params}
-        seen: set[str] = set()
-        while True:
-            response = client.get(url, headers=headers, params=query)
-            response.raise_for_status()
-            page = _Page.model_validate(response.json())
-            yield from page.data
-            cursor = page.next_cursor
-            if cursor is None:
-                break
-            if not cursor or cursor in seen:
-                raise PhoenixTraceLoadError("Phoenix pagination cursor is empty or repeated")
-            seen.add(cursor)
-            query["cursor"] = cursor
+    def _with_client(self, transport: httpx.Client) -> TraceSnapshot:
+        try:
+            from phoenix.client import Client
+        except ImportError as error:
+            raise PhoenixTraceLoadError(
+                "Phoenix ingestion requires the optional dependency: "
+                'install "nemo-compass[phoenix]" (source checkout: uv sync --extra phoenix)'
+            ) from error
+        guard = _page_guard()
+        transport.event_hooks["response"].append(guard)
+        try:
+            return self._load(Client(http_client=transport), transport)
+        finally:
+            transport.event_hooks["response"].remove(guard)
 
-    def _load(self, client: httpx.Client, headers: dict[str, str]) -> TraceSnapshot:
+    def _load(self, client: Client, transport: httpx.Client) -> TraceSnapshot:
         cache: dict[str, Record] = {}
 
         def records(session_id: str | None = None) -> Iterator[Record]:
-            params: dict[str, Any] = {
-                "start_time": self.config.from_timestamp.isoformat(),
-                "end_time": self.config.to_timestamp.isoformat(),
-                "sort": "start_time",
-                "order": "desc",
-                "limit": min(1000, self.config.max_traces + 1),
-            }
-            if session_id is not None:
-                params["session_identifier"] = session_id
-            summaries = self._trace_ids(client, headers, params)
+            rows = client.traces.get_traces(
+                project_identifier=self.config.project,
+                start_time=self.config.from_timestamp,
+                end_time=self.config.to_timestamp,
+                sort="start_time",
+                order="desc",
+                session_id=session_id,
+                # The public SDK returns a list and defaults to 100 provider traces.
+                # The conversation limit is applied below after session identification.
+                limit=sys.maxsize,
+                timeout=60,
+            )
+            summaries = self._trace_ids(rows)
             for batch in batched(summaries, min(50, self.config.max_traces + 1)):
                 missing = [trace_id for trace_id in batch if trace_id not in cache]
                 if missing:
-                    cache.update(self._fetch_traces(client, headers, missing))
+                    cache.update(self._fetch_traces(client, transport, missing))
                 yield from (cache[trace_id] for trace_id in batch)
 
         selected, partial = select_sessions(
@@ -224,11 +225,9 @@ class PhoenixTraceLoader:
         )
         return TraceSnapshot(assemble(selected, partial=partial))
 
-    def _trace_ids(
-        self, client: httpx.Client, headers: dict[str, str], params: dict[str, Any]
-    ) -> Iterator[str]:
+    def _trace_ids(self, rows: Iterable[Mapping[str, object]]) -> Iterator[str]:
         seen: dict[str, _TraceSummary] = {}
-        for raw in self._pages(client, headers, "traces", params):
+        for raw in rows:
             summary = _TraceSummary.model_validate(raw)
             if summary.end_time < summary.start_time:
                 raise PhoenixTraceLoadError("Phoenix trace ends before it starts")
@@ -241,18 +240,24 @@ class PhoenixTraceLoader:
             yield summary.trace_id
 
     def _fetch_traces(
-        self, client: httpx.Client, headers: dict[str, str], trace_ids: list[str]
+        self, client: Client, transport: httpx.Client, trace_ids: list[str]
     ) -> dict[str, Record]:
         # Batch by trace ID without span times: children can extend beyond the window.
         groups: dict[str, list[_PhoenixSpan]] = {trace_id: [] for trace_id in trace_ids}
-        for row in self._pages(client, headers, "spans", {"trace_id": trace_ids, "limit": 1000}):
+        rows = client.spans.get_spans(
+            project_identifier=self.config.project,
+            trace_ids=trace_ids,
+            limit=sys.maxsize,
+            timeout=60,
+        )
+        for row in rows:
             span = _PhoenixSpan.model_validate(row)
             if span.context.trace_id not in groups:
                 raise PhoenixTraceLoadError("Phoenix span belongs to an unselected trace")
             groups[span.context.trace_id].append(span)
         traces = {trace_id: _normalize_trace(trace_id, spans) for trace_id, spans in groups.items()}
         self._add_annotations(
-            client, headers, "trace", {trace_id: [trace] for trace_id, trace in traces.items()}
+            client, transport, "trace", {trace_id: [trace] for trace_id, trace in traces.items()}
         )
         owners: dict[str, list[Trace]] = {}
         for trace_id, spans in groups.items():
@@ -260,7 +265,7 @@ class PhoenixTraceLoader:
                 owners.setdefault(span.context.span_id, []).append(traces[trace_id])
         identifiers = list(owners)
         for batch in batched(identifiers, _PAGE_SIZE):
-            self._add_annotations(client, headers, "span", {key: owners[key] for key in batch})
+            self._add_annotations(client, transport, "span", {key: owners[key] for key in batch})
         records = {}
         for trace in traces.values():
             root = run_root(trace)
@@ -273,13 +278,24 @@ class PhoenixTraceLoader:
 
     def _add_annotations(
         self,
-        client: httpx.Client,
-        headers: dict[str, str],
+        client: Client,
+        transport: httpx.Client,
         target: Literal["span", "trace"],
         owners: dict[str, list[Trace]],
     ) -> None:
         resource = f"{target}_annotations"
-        for raw in self._pages(client, headers, resource, {f"{target}_ids": list(owners)}):
+        rows: Iterable[Mapping[str, object]]
+        if target == "span":
+            rows = client.spans.get_span_annotations(
+                project_identifier=self.config.project,
+                span_ids=list(owners),
+                exclude_annotation_names=[],
+                limit=_PAGE_SIZE,
+                timeout=60,
+            )
+        else:
+            rows = self._trace_annotations(transport, list(owners))
+        for raw in rows:
             annotation = _Annotation.model_validate(raw)
             identifier = raw.get(f"{target}_id")
             if not isinstance(identifier, str) or identifier not in owners:
@@ -291,7 +307,22 @@ class PhoenixTraceLoader:
             key = f"phoenix/{resource}/{annotation.id}/{annotation.name}"
             if key in trace.evaluator_results:
                 raise PhoenixTraceLoadError("Duplicate Phoenix annotation ID")
-            trace.evaluator_results[key] = raw
+            trace.evaluator_results[key] = annotation.model_dump(mode="json", exclude_unset=True)
+
+    def _trace_annotations(
+        self, transport: httpx.Client, trace_ids: list[str]
+    ) -> Iterator[dict[str, JsonValue]]:
+        # phoenix-client 2.13 has no public reader for trace annotations.
+        url = f"v1/projects/{quote(self.config.project, safe='')}/trace_annotations"
+        params: dict[str, str | int | list[str]] = {"trace_ids": trace_ids, "limit": _PAGE_SIZE}
+        while True:
+            response = transport.get(url, params=params, timeout=60)
+            response.raise_for_status()
+            page = _Page.model_validate(response.json())
+            yield from page.data
+            if page.next_cursor is None:
+                break
+            params["cursor"] = page.next_cursor
 
     def describe(self) -> PhoenixTraceDescription:
         traces = list(self._snapshot) if self._snapshot is not None else []
@@ -309,6 +340,33 @@ class PhoenixTraceLoader:
             to_timestamp=self.config.to_timestamp.isoformat(),
             max_traces=self.config.max_traces,
         )
+
+
+def _page_guard() -> Callable[[httpx.Response], None]:
+    """Reject malformed SDK pages and cursor cycles instead of silently truncating."""
+    seen: set[str] = set()
+
+    def check(response: httpx.Response) -> None:
+        path = response.request.url.path
+        if not response.is_success or "/v1/projects/" not in path:
+            return
+        if path.rsplit("/", 1)[-1] not in {
+            "traces",
+            "spans",
+            "span_annotations",
+            "trace_annotations",
+        }:
+            return
+        response.read()
+        page = _Page.model_validate(response.json())
+        if not response.request.url.params.get("cursor"):
+            seen.clear()
+        if page.next_cursor is not None:
+            if not page.data or not page.next_cursor or page.next_cursor in seen:
+                raise PhoenixTraceLoadError("Phoenix pagination cursor is empty or repeated")
+            seen.add(page.next_cursor)
+
+    return check
 
 
 def _walk(roots: list[Span]) -> Iterator[Span]:

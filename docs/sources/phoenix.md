@@ -4,7 +4,7 @@
 # Analyze Arize Phoenix traces
 
 Connect Compass to an [Arize Phoenix](https://arize.com/docs/phoenix) project
-through its REST API. Phoenix is the open-source observability platform;
+using the optional [Phoenix Python client](https://github.com/Arize-ai/phoenix/tree/main/packages/phoenix-client). Phoenix is the open-source observability platform;
 for the separate Arize AX service, use the [AX guide](arize-ax.md).
 
 ## Connect and run
@@ -12,7 +12,7 @@ for the separate Arize AX service, use the [AX guide](arize-ax.md).
 Install the CLI with [uv](../../README.md#start-here):
 
 ```bash
-uv tool install nemo-compass
+uv tool install 'nemo-compass[phoenix]'
 ```
 
 [Configure your inference model and key](../model-access.md#choose-a-model).
@@ -46,6 +46,10 @@ This example runs only cost efficiency. Omit `compass_signals` to enable all
 signals. Open `insights.yml` if the run produced insights;
 [read your results](../results.md) for findings and signal limitations.
 
+From a source checkout, install with `uv sync --extra phoenix`. The dependency
+is imported only when Phoenix ingestion runs. This integration has been tested
+with client 2.13.0 against Phoenix server 17.23.0.
+
 ## Select conversations
 
 `project` accepts a Phoenix project name or ID. Both timestamps are required,
@@ -54,10 +58,13 @@ to the exclusive end. `trace.max_traces` defaults to 100 conversations,
 selected newest first. Choose a window of completed runs: Compass does not wait
 for in-flight traces to finish.
 
-The loader lists traces, then reads every page of their spans in batches of trace
+The client handles pagination for trace, span, and span-annotation reads.
+Compass lists traces, then reads every page of their spans in batches of trace
 IDs without a time restriction. Identical trace summaries repeated across page
 boundaries are deduplicated; conflicting summaries fail the load. Children outside the selection window are retained.
-It also reads trace and span annotations into `evaluator_results`. Your server
+It also reads trace and span annotations into `evaluator_results`, including notes.
+Client 2.13 has no public trace-annotation reader, so Compass reads that endpoint
+through a small REST fallback using the same authenticated connection. Your server
 must support the `/v1/projects/{project_identifier}/traces`, `/spans`,
 `/trace_annotations`, and `/span_annotations` REST endpoints. The deployment's
 `/openapi.json` describes its API.
