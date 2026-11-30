@@ -39,8 +39,18 @@ from trace_ingest.loaders.langfuse import (
     LangfuseV4FileTraceLoader,
     LangfuseV4TraceLoader,
 )
+from trace_ingest.loaders.phoenix import (
+    PhoenixTraceConfig,
+    PhoenixTraceDescription,
+    PhoenixTraceLoader,
+    PhoenixTraceLoadError,
+)
 
 __all__ = [
+    "PhoenixTraceConfig",
+    "PhoenixTraceDescription",
+    "PhoenixTraceLoader",
+    "PhoenixTraceLoadError",
     "ArizeAXTraceConfig",
     "ArizeAXTraceDescription",
     "ArizeAXTraceLoader",

@@ -99,6 +99,11 @@ from trace_ingest.loaders.arize_ax import (
     ArizeAXTraceLoader,
 )
 from trace_ingest.loaders.gym import GymTraceLoader
+from trace_ingest.loaders.phoenix import (
+    PHOENIX_DEFAULT_MAX_TRACES,
+    PhoenixTraceConfig,
+    PhoenixTraceLoader,
+)
 
 EXIT_OK = 0
 EXIT_SETUP = 2
@@ -162,6 +167,17 @@ def _configured_trace_loader(config: TraceConfig) -> TraceLoader:
         return FSDataLoader(config.filesystem.path)
     if config.gym is not None:
         return GymTraceLoader(config.gym)
+    if config.phoenix is not None:
+        source = config.phoenix
+        return PhoenixTraceLoader(
+            PhoenixTraceConfig(
+                project=source.project,
+                from_timestamp=source.from_timestamp,
+                to_timestamp=source.to_timestamp,
+                base_url=source.base_url,
+                max_traces=config.max_traces or PHOENIX_DEFAULT_MAX_TRACES,
+            )
+        )
     if config.arize_ax is not None:
         source = config.arize_ax
         return ArizeAXTraceLoader(

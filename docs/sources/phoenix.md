@@ -1,0 +1,90 @@
+<!-- SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# Analyze Arize Phoenix traces
+
+Connect Compass to an [Arize Phoenix](https://arize.com/docs/phoenix) project
+through its REST API. Phoenix is the open-source observability platform;
+for the separate Arize AX service, use the [AX guide](arize-ax.md).
+
+## Connect and run
+
+Install the CLI with [uv](../../README.md#start-here):
+
+```bash
+uv tool install nemo-compass
+```
+
+[Configure your inference model and key](../model-access.md#choose-a-model).
+For an authenticated Phoenix deployment, also set `PHOENIX_API_KEY` in `.env`.
+An unauthenticated local deployment needs no Phoenix key.
+
+Save this as `config.yaml`, replacing the endpoint, project, and dates:
+
+```yaml
+max_tokens: 16384
+trace:
+  max_traces: 10
+  phoenix:
+    base_url: http://localhost:6006
+    project: default
+    from_timestamp: 2026-11-01T00:00:00Z
+    to_timestamp: 2026-11-02T00:00:00Z
+compass_signals:
+  cost_efficiency: true
+  tool_issues: false
+  grader_failure_patterns: false
+  ethos_divergence: false
+  user_sentiment: false
+```
+
+```bash
+compass --config config.yaml
+```
+
+This example runs only cost efficiency. Omit `compass_signals` to enable all
+signals. Open `insights.yml` if the run produced insights;
+[read your results](../results.md) for findings and signal limitations.
+
+## Select conversations
+
+`project` accepts a Phoenix project name or ID. Both timestamps are required,
+must include a timezone, and select trace start times from the inclusive start
+to the exclusive end. `trace.max_traces` defaults to 100 conversations,
+selected newest first. Choose a window of completed runs: Compass does not wait
+for in-flight traces to finish.
+
+The loader lists traces, then reads every page of their spans using the trace
+ID without a time restriction. Children outside the selection window are retained.
+It also reads trace and span annotations into `evaluator_results`. Your server
+must support the `/v1/projects/{project_identifier}/traces`, `/spans`,
+`/trace_annotations`, and `/span_annotations` REST endpoints. The deployment's
+`/openapi.json` describes its API.
+
+A single distinct nonempty `session.id` across a trace's spans groups the trace
+into that session, with `session_basis: phoenix.session.id`. Conflicting IDs
+leave it separate and record a `conflicting_session_ids` loss. Traces without
+session IDs remain separate. Selected sessions include their older traces
+within the same time window; the limit counts conversations rather than
+individual provider traces. A session can extend beyond the configured window.
+
+The shared conversation merger orders session records by start time and ID,
+prefixes span IDs with their trace IDs, and places the original trees under a
+conversation agent. Recorded turns are joined when recoverable; repeated copied
+history is removed. Raw span envelopes, including events and flat OpenInference
+attributes, remain under `attributes.phoenix`. Source pointers retain Phoenix
+trace IDs. Missing parents, duplicate IDs, parent cycles, malformed responses,
+and repeated pagination cursors fail the load instead of silently losing data.
+
+## Endpoint and authentication
+
+`base_url` overrides `PHOENIX_ENDPOINT`; the default is `http://localhost:6006`.
+Use the API base URL without `/v1`. A deployment path prefix is preserved,
+including Phoenix Cloud space paths. Keep credentials in the environment,
+not YAML or URLs. `PHOENIX_API_KEY` is sent as a Bearer token.
+
+The loader maps OpenInference inputs, outputs, span kinds, model names, token
+usage (including cache reads and writes), costs, tool schemas, and tool results.
+Missing payloads remain omitted; explicit JSON null remains null. Only an
+explicit error status marks a tool result as an error. Trace content is sent to
+your configured inference provider during analysis; see [data access](../model-access.md#where-data-goes).
