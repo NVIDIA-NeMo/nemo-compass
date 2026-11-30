@@ -13,7 +13,7 @@ import re
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import quote, urlsplit
@@ -193,19 +193,7 @@ class PhoenixTraceLoader:
         cache: dict[str, Record] = {}
 
         def records(session_id: str | None = None) -> Iterator[Record]:
-            rows = client.traces.get_traces(
-                project_identifier=self.config.project,
-                start_time=self.config.from_timestamp,
-                end_time=self.config.to_timestamp,
-                sort="start_time",
-                order="desc",
-                session_id=session_id,
-                # The public SDK returns a list and defaults to 100 provider traces.
-                # The conversation limit is applied below after session identification.
-                limit=sys.maxsize,
-                timeout=60,
-            )
-            summaries = self._trace_ids(rows)
+            summaries = self._trace_ids(self._trace_summaries(client, session_id))
             for batch in batched(summaries, min(50, self.config.max_traces + 1)):
                 missing = [trace_id for trace_id in batch if trace_id not in cache]
                 if missing:
@@ -224,6 +212,59 @@ class PhoenixTraceLoader:
             reread=records,
         )
         return TraceSnapshot(assemble(selected, partial=partial))
+
+    def _trace_summaries(
+        self, client: Client, session_id: str | None
+    ) -> Iterator[Mapping[str, object]]:
+        # Phoenix 17.23 sorts by time but bounds cursors by row ID, which can skip
+        # out-of-order ingestions. Read one SDK page per time window instead.
+        upper = self.config.to_timestamp
+        while upper > self.config.from_timestamp:
+            rows = client.traces.get_traces(
+                project_identifier=self.config.project,
+                start_time=self.config.from_timestamp,
+                end_time=upper,
+                sort="start_time",
+                order="desc",
+                session_id=session_id,
+                limit=_PAGE_SIZE,
+                timeout=60,
+            )
+            if not rows:
+                break
+            summaries = [_TraceSummary.model_validate(row) for row in rows]
+            if any(
+                not self.config.from_timestamp <= summary.start_time < upper
+                for summary in summaries
+            ):
+                raise PhoenixTraceLoadError("Phoenix returned a trace outside the selection window")
+            yield from rows
+            if len(rows) < _PAGE_SIZE:
+                break
+            oldest = min(summary.start_time for summary in summaries)
+            boundary = oldest + timedelta(microseconds=1)
+            if boundary >= upper:
+                # All rows have the same microsecond timestamp. Within this bucket,
+                # the time sort's ID tiebreaker agrees with the server's cursor bounds.
+                bucket = client.traces.get_traces(
+                    project_identifier=self.config.project,
+                    start_time=oldest,
+                    end_time=boundary,
+                    sort="start_time",
+                    order="desc",
+                    session_id=session_id,
+                    limit=sys.maxsize,
+                    timeout=60,
+                )
+                if any(_TraceSummary.model_validate(row).start_time != oldest for row in bucket):
+                    raise PhoenixTraceLoadError(
+                        "Phoenix returned a trace outside its timestamp bucket"
+                    )
+                yield from bucket
+                upper = oldest
+            else:
+                # Keep the boundary timestamp inclusive so ties are not dropped.
+                upper = boundary
 
     def _trace_ids(self, rows: Iterable[Mapping[str, object]]) -> Iterator[str]:
         seen: dict[str, _TraceSummary] = {}

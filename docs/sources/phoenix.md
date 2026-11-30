@@ -59,9 +59,11 @@ selected newest first. Choose a window of completed runs: Compass does not wait
 for in-flight traces to finish.
 
 The client handles pagination for trace, span, and span-annotation reads.
-Compass lists traces, then reads every page of their spans in batches of trace
+Compass discovers traces in overlapping time windows, then reads every page of their spans in batches of trace
 IDs without a time restriction. Identical trace summaries repeated across page
-boundaries are deduplicated; conflicting summaries fail the load. Children outside the selection window are retained.
+boundaries are deduplicated; conflicting summaries fail the load. Time windows
+avoid the cursor/sort mismatch in Phoenix 17.23 when spans arrive out of order.
+Traces sharing a boundary timestamp are included in full. Children outside the selection window are retained.
 It also reads trace and span annotations into `evaluator_results`, including notes.
 Client 2.13 has no public trace-annotation reader, so Compass reads that endpoint
 through a small REST fallback using the same authenticated connection. Your server

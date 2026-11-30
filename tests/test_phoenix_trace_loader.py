@@ -5,7 +5,7 @@
 
 import copy
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -435,3 +435,43 @@ def test_missing_optional_client_has_install_guidance(monkeypatch):
     with transport(lambda request: pytest.fail("SDK import must fail before requests")) as client:
         with pytest.raises(PhoenixTraceLoadError, match=r"nemo-compass\[phoenix\]"):
             PhoenixTraceLoader(config(), client).load()
+
+
+def test_time_windows_cover_out_of_order_ids_and_more_than_one_page_of_timestamp_ties():
+    rows = [
+        {
+            **summary(f"{(i * 73) % 311:03d}"),
+            "start_time": (START + timedelta(microseconds=min(i, 120))).isoformat(),
+        }
+        for i in range(281)
+    ]
+    ordered = sorted(rows, key=lambda row: (row["start_time"], row["trace_id"]), reverse=True)
+    requests = []
+
+    def respond(request):
+        params = request.url.params
+        resource = request.url.path.rsplit("/", 1)[-1]
+        if resource == "traces":
+            requests.append(dict(params))
+            lower = datetime.fromisoformat(params["start_time"])
+            upper = datetime.fromisoformat(params["end_time"])
+            selected = [
+                row for row in ordered if lower <= datetime.fromisoformat(row["start_time"]) < upper
+            ]
+            # Reproduce Phoenix 17.23's mismatched cursor and sort columns.
+            if cursor := params.get("cursor"):
+                selected = [row for row in selected if row["trace_id"] <= cursor]
+            limit = int(params["limit"])
+            return page(
+                selected[:limit], selected[limit]["trace_id"] if len(selected) > limit else None
+            )
+        if resource == "spans":
+            return page(
+                [span("span-" + key, trace=key, kind="LLM") for key in params.get_list("trace_id")]
+            )
+        return page([])
+
+    with transport(respond) as client:
+        snapshot = PhoenixTraceLoader(config(max_traces=500), client).load()
+    assert [trace.id for trace in snapshot] == [row["trace_id"] for row in ordered]
+    assert len(requests) > 3  # Includes paging the complete timestamp-tie bucket.
