@@ -187,17 +187,28 @@ def test_complete_trace_pagination_annotations_and_newest_conversation_limit(mon
             if "session_identifier" in params:
                 session_queries.append(params["session_identifier"])
                 return page([summary("trace-a"), summary("older")])
-            return page([summary("other")]) if cursor else page([summary("trace-a")], "next-trace")
+            return (
+                page([summary("trace-a"), summary("other")])
+                if cursor
+                else page([summary("trace-a")], "next-trace")
+            )
         if resource == "spans":
             assert "start_time" not in params and "end_time" not in params
-            trace_id = params["trace_id"]
-            fetched.append((trace_id, cursor))
-            if trace_id == "trace-a":
-                return page(rows[2:]) if cursor else page(rows[:2], "next-span")
-            attrs = {"session.id": "session-one"} if trace_id == "older" else {}
-            return page([span(trace=trace_id, attrs=attrs)])
+            trace_ids = params.get_list("trace_id")
+            fetched.append((trace_ids, cursor))
+            selected = []
+            for trace_id in trace_ids:
+                if trace_id == "trace-a":
+                    selected.extend(rows)
+                else:
+                    attrs = {"session.id": "session-one"} if trace_id == "older" else {}
+                    selected.append(span(trace=trace_id, attrs=attrs))
+            return (
+                page(selected[2:])
+                if cursor
+                else page(selected[:2], "next-span" if len(selected) > 2 else None)
+            )
         if resource == "trace_annotations":
-            trace_id = params["trace_ids"]
             return page(
                 [
                     {
@@ -207,6 +218,7 @@ def test_complete_trace_pagination_annotations_and_newest_conversation_limit(mon
                         "result": {"score": 0.0, "label": "bad"},
                         "annotator_kind": "CODE",
                     }
+                    for trace_id in params.get_list("trace_ids")
                 ]
             )
         assert resource == "span_annotations"
@@ -230,10 +242,9 @@ def test_complete_trace_pagination_annotations_and_newest_conversation_limit(mon
     assert conversation.id == "session:session-one"
     assert session_queries == ["session-one"]
     assert fetched == [
-        ("trace-a", None),
-        ("trace-a", "next-span"),
-        ("other", None),
-        ("older", None),
+        (["trace-a", "other"], None),
+        (["trace-a", "other"], "next-span"),
+        (["older"], None),
     ]
     assert len(conversation.evaluator_results) == 4
     assert conversation.session_basis == "phoenix.session.id"
@@ -365,3 +376,32 @@ def test_endpoint_environment_and_invalid_urls(monkeypatch):
             with pytest.raises(PhoenixTraceLoadError):
                 PhoenixTraceLoader(source, client).load()
         assert len(urls) == 1
+
+
+def test_batches_complete_selection_without_losing_traces_or_order():
+    identifiers = [f"trace-{i}" for i in range(53)]
+    batches = []
+
+    def respond(request):
+        resource = request.url.path.rsplit("/", 1)[-1]
+        if resource == "traces":
+            return page([summary(identifier) for identifier in identifiers])
+        if resource == "spans":
+            selected = request.url.params.get_list("trace_id")
+            batches.append(selected)
+            return page([span(f"span-{key}", trace=key, kind="LLM") for key in reversed(selected)])
+        return page([])
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        snapshot = PhoenixTraceLoader(config(max_traces=100), client).load()
+    assert [trace.id for trace in snapshot] == identifiers
+    assert batches == [identifiers[:50], identifiers[50:]]
+
+
+def test_rejects_conflicting_repeated_trace_summaries():
+    changed = {**summary("trace-a"), "end_time": "2026-11-03T00:00:00Z"}
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda request: page([summary("trace-a"), changed]))
+    ) as client:
+        with pytest.raises(PhoenixTraceLoadError, match="Conflicting"):
+            PhoenixTraceLoader(config(), client).load()

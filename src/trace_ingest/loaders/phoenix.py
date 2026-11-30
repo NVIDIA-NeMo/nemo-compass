@@ -13,7 +13,8 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from itertools import batched
+from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -199,27 +200,16 @@ class PhoenixTraceLoader:
                 "end_time": self.config.to_timestamp.isoformat(),
                 "sort": "start_time",
                 "order": "desc",
-                "limit": min(_PAGE_SIZE, self.config.max_traces + 1),
+                "limit": min(1000, self.config.max_traces + 1),
             }
             if session_id is not None:
                 params["session_identifier"] = session_id
-            seen: set[str] = set()
-            for raw in self._pages(client, headers, "traces", params):
-                summary = _TraceSummary.model_validate(raw)
-                if summary.end_time < summary.start_time:
-                    raise PhoenixTraceLoadError("Phoenix trace ends before it starts")
-                if summary.trace_id in seen:
-                    raise PhoenixTraceLoadError("Duplicate Phoenix trace ID in discovery")
-                seen.add(summary.trace_id)
-                if summary.trace_id not in cache:
-                    trace = self._fetch_trace(client, headers, summary.trace_id)
-                    root = run_root(trace)
-                    cache[trace.id] = Record(
-                        trace,
-                        conversation_input=root.input if root is not None else UNSET,
-                        conversation_output=root.output if root is not None else UNSET,
-                    )
-                yield cache[summary.trace_id]
+            summaries = self._trace_ids(client, headers, params)
+            for batch in batched(summaries, min(50, self.config.max_traces + 1)):
+                missing = [trace_id for trace_id in batch if trace_id not in cache]
+                if missing:
+                    cache.update(self._fetch_traces(client, headers, missing))
+                yield from (cache[trace_id] for trace_id in batch)
 
         selected, partial = select_sessions(
             records(),
@@ -234,34 +224,70 @@ class PhoenixTraceLoader:
         )
         return TraceSnapshot(assemble(selected, partial=partial))
 
-    def _fetch_trace(self, client: httpx.Client, headers: dict[str, str], trace_id: str) -> Trace:
-        # Do not constrain span times: children can extend beyond the discovery window.
-        spans = [
-            _PhoenixSpan.model_validate(row)
-            for row in self._pages(client, headers, "spans", {"trace_id": trace_id})
-        ]
-        trace = _normalize_trace(trace_id, spans)
-        self._add_annotations(client, headers, trace, "trace", [trace_id])
-        span_ids = [span.context.span_id for span in spans]
-        for start in range(0, len(span_ids), _PAGE_SIZE):
-            self._add_annotations(
-                client, headers, trace, "span", span_ids[start : start + _PAGE_SIZE]
+    def _trace_ids(
+        self, client: httpx.Client, headers: dict[str, str], params: dict[str, Any]
+    ) -> Iterator[str]:
+        seen: dict[str, _TraceSummary] = {}
+        for raw in self._pages(client, headers, "traces", params):
+            summary = _TraceSummary.model_validate(raw)
+            if summary.end_time < summary.start_time:
+                raise PhoenixTraceLoadError("Phoenix trace ends before it starts")
+            if summary.trace_id in seen:
+                # Phoenix versions using GlobalID cursors can repeat the page boundary.
+                if summary != seen[summary.trace_id]:
+                    raise PhoenixTraceLoadError("Conflicting Phoenix trace summaries")
+                continue
+            seen[summary.trace_id] = summary
+            yield summary.trace_id
+
+    def _fetch_traces(
+        self, client: httpx.Client, headers: dict[str, str], trace_ids: list[str]
+    ) -> dict[str, Record]:
+        # Batch by trace ID without span times: children can extend beyond the window.
+        groups: dict[str, list[_PhoenixSpan]] = {trace_id: [] for trace_id in trace_ids}
+        for row in self._pages(client, headers, "spans", {"trace_id": trace_ids, "limit": 1000}):
+            span = _PhoenixSpan.model_validate(row)
+            if span.context.trace_id not in groups:
+                raise PhoenixTraceLoadError("Phoenix span belongs to an unselected trace")
+            groups[span.context.trace_id].append(span)
+        traces = {trace_id: _normalize_trace(trace_id, spans) for trace_id, spans in groups.items()}
+        self._add_annotations(
+            client, headers, "trace", {trace_id: [trace] for trace_id, trace in traces.items()}
+        )
+        owners: dict[str, list[Trace]] = {}
+        for trace_id, spans in groups.items():
+            for span in spans:
+                owners.setdefault(span.context.span_id, []).append(traces[trace_id])
+        identifiers = list(owners)
+        for batch in batched(identifiers, _PAGE_SIZE):
+            self._add_annotations(client, headers, "span", {key: owners[key] for key in batch})
+        records = {}
+        for trace in traces.values():
+            root = run_root(trace)
+            records[trace.id] = Record(
+                trace,
+                conversation_input=root.input if root is not None else UNSET,
+                conversation_output=root.output if root is not None else UNSET,
             )
-        return trace
+        return records
 
     def _add_annotations(
         self,
         client: httpx.Client,
         headers: dict[str, str],
-        trace: Trace,
-        target: str,
-        identifiers: list[str],
+        target: Literal["span", "trace"],
+        owners: dict[str, list[Trace]],
     ) -> None:
         resource = f"{target}_annotations"
-        for raw in self._pages(client, headers, resource, {f"{target}_ids": identifiers}):
+        for raw in self._pages(client, headers, resource, {f"{target}_ids": list(owners)}):
             annotation = _Annotation.model_validate(raw)
-            if raw.get(f"{target}_id") not in identifiers:
-                raise PhoenixTraceLoadError("Phoenix annotation belongs to another trace")
+            identifier = raw.get(f"{target}_id")
+            if not isinstance(identifier, str) or identifier not in owners:
+                raise PhoenixTraceLoadError("Phoenix annotation belongs to an unselected trace")
+            candidates = owners[identifier]
+            if len(candidates) != 1:
+                raise PhoenixTraceLoadError("Phoenix annotation has an ambiguous span ID")
+            trace = candidates[0]
             key = f"phoenix/{resource}/{annotation.id}/{annotation.name}"
             if key in trace.evaluator_results:
                 raise PhoenixTraceLoadError("Duplicate Phoenix annotation ID")

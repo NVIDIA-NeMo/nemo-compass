@@ -54,8 +54,9 @@ to the exclusive end. `trace.max_traces` defaults to 100 conversations,
 selected newest first. Choose a window of completed runs: Compass does not wait
 for in-flight traces to finish.
 
-The loader lists traces, then reads every page of their spans using the trace
-ID without a time restriction. Children outside the selection window are retained.
+The loader lists traces, then reads every page of their spans in batches of trace
+IDs without a time restriction. Identical trace summaries repeated across page
+boundaries are deduplicated; conflicting summaries fail the load. Children outside the selection window are retained.
 It also reads trace and span annotations into `evaluator_results`. Your server
 must support the `/v1/projects/{project_identifier}/traces`, `/spans`,
 `/trace_annotations`, and `/span_annotations` REST endpoints. The deployment's
@@ -73,7 +74,7 @@ prefixes span IDs with their trace IDs, and places the original trees under a
 conversation agent. Recorded turns are joined when recoverable; repeated copied
 history is removed. Raw span envelopes, including events and flat OpenInference
 attributes, remain under `attributes.phoenix`. Source pointers retain Phoenix
-trace IDs. Missing parents, duplicate IDs, parent cycles, malformed responses,
+trace IDs. Missing parents, duplicate span IDs, parent cycles, malformed responses,
 and repeated pagination cursors fail the load instead of silently losing data.
 
 ## Endpoint and authentication
