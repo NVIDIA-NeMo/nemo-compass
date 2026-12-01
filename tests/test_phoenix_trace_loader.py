@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from compass.cli.main import _check_environment, _configured_trace_loader, get_config
+from compass.compass_signals.tool_issues.signal import detect_trace, to_tool_issue_trace
 from trace_ingest.loaders.helper.merge import Record, assemble
 from trace_ingest.loaders.phoenix import (
     PhoenixTraceConfig,
@@ -86,9 +87,9 @@ def fixture_spans():
     ]
 
 
-def config(**kwargs):
+def config(*, project="default", **kwargs):
     return PhoenixTraceConfig(
-        project="default",
+        project=project,
         from_timestamp=START,
         to_timestamp=END,
         base_url="http://phoenix.test/space",
@@ -142,6 +143,7 @@ def test_openinference_mapping_preserves_payload_presence_usage_and_raw_events()
     assert llm.tool_definitions[0].name == "lookup"
     assert llm.tool_definitions[0].raw == rows[1]["attributes"]["llm.tools.0.tool.json_schema"]
     assert missing.output is UNSET and missing.tool_call.results == []
+    assert missing.tool_call.call_id == missing.id
     assert null.input == {"key": 1} and null.output is None
     assert null.tool_name == "lookup" and null.error == "not found"
     assert null.tool_call.result_count == 1
@@ -153,6 +155,31 @@ def test_openinference_mapping_preserves_payload_presence_usage_and_raw_events()
     (promoted,) = assemble([Record(trace, "question", "answer")])
     assert promoted.root_spans[0].kind is SpanKind.AGENT
     assert promoted.root_spans[0].turns is not UNSET
+
+
+def test_recorded_tool_ids_reach_duplicate_call_detection():
+    trace = normalize(
+        [
+            span(),
+            *[
+                span(
+                    key,
+                    parent="root",
+                    kind="TOOL",
+                    attrs={
+                        "tool.id": "call-reused",
+                        "tool.name": "lookup",
+                        "input.value": {},
+                        "output.value": "ok",
+                    },
+                )
+                for key in ("first", "second")
+            ],
+        ]
+    )
+    calls = to_tool_issue_trace(trace)
+    assert [call.call_id for call in calls.calls] == ["call-reused", "call-reused"]
+    assert [finding["issue_type"] for finding in detect_trace(calls)] == ["duplicate_call_id"]
 
 
 @pytest.mark.parametrize(
@@ -181,7 +208,13 @@ def test_rejects_incomplete_or_ambiguous_trees(mutation, match):
         normalize(rows)
 
 
-def test_complete_trace_pagination_annotations_and_newest_conversation_limit(monkeypatch):
+@pytest.mark.parametrize(
+    "project,encoded_project",
+    [("default", "default"), ("prod#canary?100%", "prod%23canary%3F100%25")],
+)
+def test_complete_trace_pagination_annotations_and_newest_conversation_limit(
+    monkeypatch, project, encoded_project
+):
     monkeypatch.setenv("PHOENIX_API_KEY", "test-secret")
     fetched = []
     session_queries = []
@@ -192,7 +225,7 @@ def test_complete_trace_pagination_annotations_and_newest_conversation_limit(mon
 
     def respond(request):
         assert request.headers["Authorization"] == "Bearer test-secret"
-        assert request.url.path.startswith("/space/v1/projects/default/")
+        assert request.url.raw_path.startswith(f"/space/v1/projects/{encoded_project}/".encode())
         params = request.url.params
         resource = request.url.path.rsplit("/", 1)[-1]
         cursor = params.get("cursor")
@@ -253,7 +286,7 @@ def test_complete_trace_pagination_annotations_and_newest_conversation_limit(mon
         )
 
     with transport(respond) as client:
-        loader = PhoenixTraceLoader(config(max_traces=1), client)
+        loader = PhoenixTraceLoader(config(project=project, max_traces=1), client)
         (conversation,) = loader.load()
     assert conversation.id == "session:session-one"
     assert session_queries == ["session-one"]
@@ -273,7 +306,7 @@ def test_complete_trace_pagination_annotations_and_newest_conversation_limit(mon
         "distinct_cases": 1,
         "distinct_sessions": 1,
         "base_url": "http://phoenix.test/space",
-        "project": "default",
+        "project": project,
         "from_timestamp": START.isoformat(),
         "to_timestamp": END.isoformat(),
         "max_traces": 1,

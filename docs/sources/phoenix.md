@@ -98,3 +98,11 @@ usage (including cache reads and writes), costs, tool schemas, and tool results.
 Missing payloads remain omitted; explicit JSON null remains null. Only an
 explicit error status marks a tool result as an error. Trace content is sent to
 your configured inference provider during analysis; see [data access](../model-access.md#where-data-goes).
+
+## Client license
+
+Arize [relicensed the Python client to Apache-2.0](https://github.com/Arize-ai/phoenix/commit/ee6f6ee15deca45430aff2732fb5ac7253d82522),
+as [confirmed by a maintainer](https://github.com/Arize-ai/phoenix/issues/9890#issuecomment-3554323441).
+Client 2.13.0's package metadata and `LICENSE` reflect that change, but its
+`IP_NOTICE` still mentions Elastic License 2.0. Compass preserves both original
+documents in [the collected notices](../../third_party/NOTICES.txt).

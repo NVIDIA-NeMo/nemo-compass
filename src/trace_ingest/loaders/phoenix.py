@@ -221,7 +221,7 @@ class PhoenixTraceLoader:
         upper = self.config.to_timestamp
         while upper > self.config.from_timestamp:
             rows = client.traces.get_traces(
-                project_identifier=self.config.project,
+                project_identifier=quote(self.config.project, safe=""),
                 start_time=self.config.from_timestamp,
                 end_time=upper,
                 sort="start_time",
@@ -247,7 +247,7 @@ class PhoenixTraceLoader:
                 # All rows have the same microsecond timestamp. Within this bucket,
                 # the time sort's ID tiebreaker agrees with the server's cursor bounds.
                 bucket = client.traces.get_traces(
-                    project_identifier=self.config.project,
+                    project_identifier=quote(self.config.project, safe=""),
                     start_time=oldest,
                     end_time=boundary,
                     sort="start_time",
@@ -286,7 +286,7 @@ class PhoenixTraceLoader:
         # Batch by trace ID without span times: children can extend beyond the window.
         groups: dict[str, list[_PhoenixSpan]] = {trace_id: [] for trace_id in trace_ids}
         rows = client.spans.get_spans(
-            project_identifier=self.config.project,
+            project_identifier=quote(self.config.project, safe=""),
             trace_ids=trace_ids,
             limit=sys.maxsize,
             timeout=60,
@@ -328,7 +328,7 @@ class PhoenixTraceLoader:
         rows: Iterable[Mapping[str, object]]
         if target == "span":
             rows = client.spans.get_span_annotations(
-                project_identifier=self.config.project,
+                project_identifier=quote(self.config.project, safe=""),
                 span_ids=list(owners),
                 exclude_annotation_names=[],
                 limit=_PAGE_SIZE,
@@ -366,15 +366,24 @@ class PhoenixTraceLoader:
             params["cursor"] = page.next_cursor
 
     def describe(self) -> PhoenixTraceDescription:
-        traces = list(self._snapshot) if self._snapshot is not None else []
-        spans = [span for trace in traces for span in _walk(trace.root_spans)]
+        trace_count = span_count = call_count = 0
+        cases: set[str] = set()
+        sessions: set[str] = set()
+        for trace in self._snapshot if self._snapshot is not None else ():
+            trace_count += 1
+            cases.add(trace.case_id or trace.id)
+            if trace.session_id:
+                sessions.add(trace.session_id)
+            for span in _walk(trace.root_spans):
+                span_count += "phoenix" in span.attributes
+                call_count += span.kind is SpanKind.TOOL
         return PhoenixTraceDescription(
             source="phoenix",
-            trace_count=len(traces),
-            span_count=sum("phoenix" in span.attributes for span in spans),
-            call_count=sum(span.kind is SpanKind.TOOL for span in spans),
-            distinct_cases=len({trace.case_id or trace.id for trace in traces}),
-            distinct_sessions=len({trace.session_id for trace in traces if trace.session_id}),
+            trace_count=trace_count,
+            span_count=span_count,
+            call_count=call_count,
+            distinct_cases=len(cases),
+            distinct_sessions=len(sessions),
             base_url=self._base_url,
             project=self.config.project,
             from_timestamp=self.config.from_timestamp.isoformat(),
@@ -486,7 +495,12 @@ def _normalize_span(provider: _PhoenixSpan) -> Span:
             if output is UNSET
             else [ToolResult(content=output, is_error=True if error else None)]
         )
-        span.tool_call = ToolCall(call_id=span.id, result_count=len(results), results=results)
+        call_id = attrs.get("tool.id")
+        span.tool_call = ToolCall(
+            call_id=call_id if isinstance(call_id, str) and call_id else span.id,
+            result_count=len(results),
+            results=results,
+        )
     if kind in (SpanKind.AGENT, SpanKind.LLM):
         span.tool_definitions = _declared_tools(attrs)
     if kind is SpanKind.LLM:
