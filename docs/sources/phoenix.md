@@ -15,35 +15,34 @@ Install the CLI with [uv](../../README.md#start-here):
 uv tool install 'nemo-compass[phoenix]'
 ```
 
-[Configure your inference model and key](../model-access.md#choose-a-model).
-For an authenticated Phoenix deployment, also set `PHOENIX_API_KEY` in `.env`.
-An unauthenticated local deployment needs no Phoenix key.
-
-Save this as `config.yaml`, replacing the endpoint, project, and dates:
+Save this as `config.yaml`, replacing the model, endpoint, project, and dates.
+See [model access](../model-access.md#choose-a-model) for other inference providers.
 
 ```yaml
+model: openai/gpt-5.2
 max_tokens: 16384
 trace:
-  max_traces: 10
   phoenix:
     base_url: http://localhost:6006
     project: default
     from_timestamp: 2026-11-01T00:00:00Z
     to_timestamp: 2026-11-02T00:00:00Z
-compass_signals:
-  cost_efficiency: true
-  tool_issues: false
-  grader_failure_patterns: false
-  ethos_divergence: false
-  user_sentiment: false
+```
+
+Keep credentials in `.env` in the same directory:
+
+```dotenv
+COMPASS_API_KEY=your-openai-api-key
+
+# Uncomment if Phoenix requires authentication:
+# PHOENIX_API_KEY=your-phoenix-api-key
 ```
 
 ```bash
 compass --config config.yaml
 ```
 
-This example runs only cost efficiency. Omit `compass_signals` to enable all
-signals. Open `insights.yml` if the run produced insights;
+Open `insights.yml` if the run produced insights;
 [read your results](../results.md) for findings and signal limitations.
 
 From a source checkout, install with `uv sync --extra phoenix`. The dependency
