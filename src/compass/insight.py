@@ -53,7 +53,7 @@ class Insight(BaseModel):
     )
     description: str = Field(min_length=1)
     evidence: list[TraceEvidence] = Field(
-        min_length=2,
+        min_length=1,
         description="Supporting traces with optional relevant spans. URLs are populated by the application.",
     )
     updated_date: datetime | None = Field(
