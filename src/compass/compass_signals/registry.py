@@ -14,6 +14,43 @@ from compass.compass_signals.compass_signals import CompassSignal, CompassSignal
 from compass.traces import TraceSnapshot
 
 
+def _filter_unknown_supporting_traces(
+    result: CompassSignalResult, snapshot: TraceSnapshot
+) -> CompassSignalResult:
+    if not result.problems:
+        return result
+
+    known_ids = set(snapshot.traces_by_id)
+    unknown_ids: set[str] = set()
+    problems = []
+    for problem in result.problems:
+        missing = set(problem.supporting_trace_ids) - known_ids
+        if not missing:
+            problems.append(problem)
+            continue
+        unknown_ids.update(missing)
+        supporting_ids = tuple(
+            trace_id for trace_id in problem.supporting_trace_ids if trace_id not in missing
+        )
+        if supporting_ids:
+            problems.append(problem.model_copy(update={"supporting_trace_ids": supporting_ids}))
+
+    if not unknown_ids:
+        return result
+
+    limitations = [
+        *result.limitations,
+        f"Ignored supporting trace IDs absent from the snapshot ({', '.join(sorted(unknown_ids))}).",
+    ]
+    skipped = len(result.problems) - len(problems)
+    if skipped:
+        noun = "candidate" if skipped == 1 else "candidates"
+        limitations.append(f"Skipped {skipped} {noun} with no resolvable supporting traces.")
+    return result.model_copy(
+        update={"problems": tuple(problems), "limitations": tuple(limitations)}
+    )
+
+
 class CompassSignalRegistry:
     """Compass Signals keyed by their public names.
 
@@ -64,7 +101,7 @@ class CompassSignalRegistry:
         result = await signal.analyze(snapshot)
         if result.signal_name != name:
             raise ValueError(f"Compass Signal {name!r} returned result for {result.signal_name!r}")
-        return result
+        return _filter_unknown_supporting_traces(result, snapshot)
 
     async def analyze_all(self, snapshot: TraceSnapshot) -> tuple[CompassSignalResult, ...]:
         return tuple(
