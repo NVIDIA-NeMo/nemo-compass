@@ -128,6 +128,9 @@ inventory.
 Features and significant behavior changes recently merged into `main`.
 See [GitHub Releases](https://github.com/NVIDIA-NeMo/nemo-compass/releases) for release notes.
 
+- **2026-11-25 · Removed Anomaly Detection signal**\
+  Internal benchmark results were negatively impacted by added noise. Will be removed starting with 0.3.0. We may bring it back in the future.
+
 - **2026-11-18 · Run Compass on Python 3.14**\
   Compass now supports Python 3.12 through 3.14. [Installation example →](examples/README.md)
 
