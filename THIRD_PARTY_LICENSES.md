@@ -26,6 +26,7 @@ See DEVELOPMENT.md for collection scope and exception handling.
 | [`annotated-doc 0.0.5`](https://pypi.org/project/annotated-doc/0.0.5/) | `MIT` | [NOTICES.txt](third_party/NOTICES.txt), [MIT.txt](third_party/license_texts/MIT.txt) |
 | [`annotated-types 0.8.0`](https://pypi.org/project/annotated-types/0.8.0/) | `MIT` | [NOTICES.txt](third_party/NOTICES.txt), [MIT.txt](third_party/license_texts/MIT.txt) |
 | [`anyio 4.16.0`](https://pypi.org/project/anyio/4.16.0/) | `MIT` | [NOTICES.txt](third_party/NOTICES.txt), [MIT.txt](third_party/license_texts/MIT.txt) |
+| [`arize-phoenix-client 2.13.0`](https://pypi.org/project/arize-phoenix-client/2.13.0/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
 | [`attrs 26.1.0`](https://pypi.org/project/attrs/26.1.0/) | `MIT` | [NOTICES.txt](third_party/NOTICES.txt), [MIT.txt](third_party/license_texts/MIT.txt) |
 | [`backoff 2.2.1`](https://pypi.org/project/backoff/2.2.1/) | `MIT` | [NOTICES.txt](third_party/NOTICES.txt), [MIT.txt](third_party/license_texts/MIT.txt) |
 | [`boto3 1.43.124`](https://pypi.org/project/boto3/1.43.124/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
@@ -49,6 +50,7 @@ See DEVELOPMENT.md for collection scope and exception handling.
 | [`gitpython 3.2.1`](https://pypi.org/project/gitpython/3.2.1/) | `BSD-3-CLAUSE` | [NOTICES.txt](third_party/NOTICES.txt), [BSD-3-Clause.txt](third_party/license_texts/BSD-3-Clause.txt) |
 | [`google-auth 2.57.0`](https://pypi.org/project/google-auth/2.57.0/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
 | [`googleapis-common-protos 1.75.3`](https://pypi.org/project/googleapis-common-protos/1.75.3/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
+| [`grpcio 1.86.0`](https://pypi.org/project/grpcio/1.86.0/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
 | [`h11 0.16.0`](https://pypi.org/project/h11/0.16.0/) | `MIT` | [NOTICES.txt](third_party/NOTICES.txt), [MIT.txt](third_party/license_texts/MIT.txt) |
 | [`h2 4.4.1`](https://pypi.org/project/h2/4.4.1/) | `MIT` | [NOTICES.txt](third_party/NOTICES.txt), [MIT.txt](third_party/license_texts/MIT.txt) |
 | [`hf-xet 1.6.0`](https://pypi.org/project/hf-xet/1.6.0/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
@@ -86,8 +88,10 @@ See DEVELOPMENT.md for collection scope and exception handling.
 | [`openinference-semantic-conventions 0.1.35`](https://pypi.org/project/openinference-semantic-conventions/0.1.35/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
 | [`opentelemetry-api 1.45.2`](https://pypi.org/project/opentelemetry-api/1.45.2/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
 | [`opentelemetry-exporter-http-transport 0.66b1`](https://pypi.org/project/opentelemetry-exporter-http-transport/0.66b1/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
+| [`opentelemetry-exporter-otlp 1.45.1`](https://pypi.org/project/opentelemetry-exporter-otlp/1.45.1/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
 | [`opentelemetry-exporter-otlp-common 0.66b1`](https://pypi.org/project/opentelemetry-exporter-otlp-common/0.66b1/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
 | [`opentelemetry-exporter-otlp-proto-common 1.45.1`](https://pypi.org/project/opentelemetry-exporter-otlp-proto-common/1.45.1/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
+| [`opentelemetry-exporter-otlp-proto-grpc 1.45.1`](https://pypi.org/project/opentelemetry-exporter-otlp-proto-grpc/1.45.1/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
 | [`opentelemetry-exporter-otlp-proto-http 1.45.1`](https://pypi.org/project/opentelemetry-exporter-otlp-proto-http/1.45.1/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
 | [`opentelemetry-instrumentation 0.66b2`](https://pypi.org/project/opentelemetry-instrumentation/0.66b2/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |
 | [`opentelemetry-proto 1.45.1`](https://pypi.org/project/opentelemetry-proto/1.45.1/) | `APACHE-2.0` | [NOTICES.txt](third_party/NOTICES.txt), [Apache-2.0.txt](third_party/license_texts/Apache-2.0.txt) |

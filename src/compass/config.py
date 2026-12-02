@@ -38,6 +38,7 @@ from compass.trace_loaders.intake import IntakeTraceLoaderConfig
 from compass.trace_loaders.langfuse import validate_langfuse_time_window
 from trace_ingest.loaders.arize_ax import validate_arize_ax_selection
 from trace_ingest.loaders.gym import GymTraceConfig
+from trace_ingest.loaders.phoenix import validate_phoenix_selection
 
 _CONFIG_MODEL_SETTINGS = SettingsConfigDict(
     extra="forbid",
@@ -141,6 +142,20 @@ class ArizeAXConfig(ConfigModel):
         return self
 
 
+class PhoenixConfig(ConfigModel):
+    """Read complete traces from an Arize Phoenix project."""
+
+    project: str
+    from_timestamp: datetime
+    to_timestamp: datetime
+    base_url: str | None = None
+
+    @model_validator(mode="after")
+    def selection_is_valid(self) -> PhoenixConfig:
+        validate_phoenix_selection(self.project, self.from_timestamp, self.to_timestamp)
+        return self
+
+
 class LangfuseConfig(ConfigModel):
     """Settings owned by the live Langfuse v3/v4 trace loader."""
 
@@ -215,6 +230,9 @@ class TraceConfig(ConfigModel):
         description="Live Braintrust project logs or experiment traces",
     )
     arize_ax: ArizeAXConfig | None = Field(default=None, description="Live Arize AX trace loader")
+    phoenix: PhoenixConfig | None = Field(
+        default=None, description="Live Arize Phoenix trace loader"
+    )
     langfuse: LangfuseConfig | None = Field(
         default=None,
         description="Live Langfuse v3/v4 trace loader",
@@ -245,6 +263,7 @@ class TraceConfig(ConfigModel):
                 self.intake,
                 self.braintrust,
                 self.arize_ax,
+                self.phoenix,
                 self.langfuse,
                 self.langfuse_trace_export_file,
                 self.langsmith,

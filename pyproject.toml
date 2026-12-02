@@ -51,11 +51,15 @@ local-embedding = ["torch==2.13.0", "transformers==5.17.0"]
 # Query-only adapter for the Langfuse v3 and v4 APIs. The SDK remains optional
 # for users loading canonical JSONL or MLflow traces.
 langfuse = ["langfuse>=4.17,<5"]
+phoenix = [
+    "arize-phoenix-client>=2.13,<3",
+]
 
 [dependency-groups]
 # Exercise the optional source adapters in the standard contributor and CI test environment without
 # making them runtime dependencies for users of the canonical filesystem format.
 dev = [
+    "arize-phoenix-client>=2.13,<3",
     "langfuse>=4.17,<5",
     "langsmith>=0.14.10,<0.15",
     "mlflow-skinny>=3.6,<4",

@@ -99,6 +99,11 @@ from trace_ingest.loaders.arize_ax import (
     ArizeAXTraceLoader,
 )
 from trace_ingest.loaders.gym import GymTraceLoader
+from trace_ingest.loaders.phoenix import (
+    PHOENIX_DEFAULT_MAX_TRACES,
+    PhoenixTraceConfig,
+    PhoenixTraceLoader,
+)
 
 EXIT_OK = 0
 EXIT_SETUP = 2
@@ -129,6 +134,10 @@ def _check_environment(config: RunConfig) -> str:
         )
     if config.trace.arize_ax is not None:
         required["ARIZE_AX_API_KEY — API key for Arize AX"] = os.environ.get("ARIZE_AX_API_KEY")
+    if config.trace.phoenix is not None and not (config.trace.phoenix.base_url or "").strip():
+        required["PHOENIX_ENDPOINT — Phoenix URL; or set trace.phoenix.base_url"] = os.environ.get(
+            "PHOENIX_ENDPOINT"
+        )
     if config.trace.langfuse is not None:
         for name in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
             required[f"{name} — Langfuse project credentials"] = os.environ.get(name)
@@ -162,6 +171,17 @@ def _configured_trace_loader(config: TraceConfig) -> TraceLoader:
         return FSDataLoader(config.filesystem.path)
     if config.gym is not None:
         return GymTraceLoader(config.gym)
+    if config.phoenix is not None:
+        source = config.phoenix
+        return PhoenixTraceLoader(
+            PhoenixTraceConfig(
+                project=source.project,
+                from_timestamp=source.from_timestamp,
+                to_timestamp=source.to_timestamp,
+                base_url=source.base_url,
+                max_traces=config.max_traces or PHOENIX_DEFAULT_MAX_TRACES,
+            )
+        )
     if config.arize_ax is not None:
         source = config.arize_ax
         return ArizeAXTraceLoader(
