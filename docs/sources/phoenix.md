@@ -3,9 +3,9 @@
 
 # Analyze Arize Phoenix traces
 
-Connect Compass to an [Arize Phoenix](https://arize.com/docs/phoenix) project
-using the optional [Phoenix Python client](https://github.com/Arize-ai/phoenix/tree/main/packages/phoenix-client). Phoenix is the open-source observability platform;
-for the separate Arize AX service, use the [AX guide](arize-ax.md).
+Load traces from an [Arize Phoenix](https://arize.com/docs/phoenix) project
+with the optional [Phoenix Python client](https://github.com/Arize-ai/phoenix/tree/main/packages/phoenix-client).
+For the separate Arize AX service, use the [AX guide](arize-ax.md).
 
 ## Connect and run
 
@@ -32,71 +32,77 @@ trace:
 Keep credentials in `.env` in the same directory:
 
 ```dotenv
-COMPASS_API_KEY=your-openai-api-key
-
-# Uncomment if Phoenix requires authentication:
-# PHOENIX_API_KEY=your-phoenix-api-key
+COMPASS_API_KEY=your-inference-api-key
+PHOENIX_API_KEY=your-phoenix-api-key
 ```
+
+Omit `PHOENIX_API_KEY` if your deployment does not require authentication.
+Run Compass from that directory:
 
 ```bash
 compass --config config.yaml
 ```
 
-Open `insights.yml` if the run produced insights;
-[read your results](../results.md) for findings and signal limitations.
+Compass writes `insights.yml` when it finds insights.
+See [read your results](../results.md) for findings and signal limitations.
 
-From a source checkout, install with `uv sync --extra phoenix`. The dependency
-is imported only when Phoenix ingestion runs. This integration has been tested
+From a source checkout, install with `uv sync --extra phoenix`. The client is
+imported only when Phoenix ingestion runs. This integration has been tested
 with client 2.13.0 against Phoenix server 17.23.0.
 
 ## Select conversations
 
-`project` accepts a Phoenix project name or ID. Both timestamps are required,
-must include a timezone, and select trace start times from the inclusive start
-to the exclusive end. `trace.max_traces` defaults to 100 conversations,
-selected newest first. Choose a window of completed runs: Compass does not wait
-for in-flight traces to finish.
+`project` accepts a Phoenix project name or ID. Both timestamps are required
+and must include a timezone. The window includes its start and excludes its end.
 
-The client handles pagination for trace, span, and span-annotation reads.
-Compass discovers traces in overlapping time windows, then reads every page of their spans in batches of trace
-IDs without a time restriction. Identical trace summaries repeated across page
-boundaries are deduplicated; conflicting summaries fail the load. Time windows
-avoid the cursor/sort mismatch in Phoenix 17.23 when spans arrive out of order.
-Traces sharing a boundary timestamp are included in full. Children outside the selection window are retained.
-It also reads trace and span annotations into `evaluator_results`, including notes.
-Client 2.13 has no public trace-annotation reader, so Compass reads that endpoint
-through a small REST fallback using the same authenticated connection. Your server
-must support the `/v1/projects/{project_identifier}/traces`, `/spans`,
-`/trace_annotations`, and `/span_annotations` REST endpoints. The deployment's
-`/openapi.json` describes its API.
+If a trace starts inside the window, Compass includes all its spans, even those that finish after the window closes.
 
-A single distinct nonempty `session.id` across a trace's spans groups the trace
-into that session, with `session_basis: phoenix.session.id`. Conflicting IDs
-leave it separate and record a `conflicting_session_ids` loss. Traces without
-session IDs remain separate. Selected sessions include their older traces
-within the same time window; the limit counts conversations rather than
-individual provider traces. A session can extend beyond the configured window.
+Choose a window of completed runs. Compass does not wait for in-flight traces
+to finish.
 
-The shared conversation merger orders session records by start time and ID,
-prefixes span IDs with their trace IDs, and places the original trees under a
-conversation agent. Recorded turns are joined when recoverable; repeated copied
-history is removed. Raw span envelopes, including events and flat OpenInference
-attributes, remain under `attributes.phoenix`. Source pointers retain Phoenix
-trace IDs. Missing parents, duplicate span IDs, parent cycles, malformed responses,
-and repeated pagination cursors fail the load instead of silently losing data.
+`trace.max_traces` defaults to 100 conversations, selected newest first.
+Traces that share a consistent `session.id` form one conversation. The limit
+counts conversations, so a selected session can contain several Phoenix traces.
+Only traces that start within the window are included, even if the session
+extends beyond it.
+
+Traces without a session ID stay separate. Conflicting session IDs also leave
+a trace separate and record a `conflicting_session_ids` loss.
 
 ## Endpoint and authentication
 
-`base_url` overrides `PHOENIX_ENDPOINT`; the default is `http://localhost:6006`.
-Use the API base URL without `/v1`. A deployment path prefix is preserved,
-including Phoenix Cloud space paths. Keep credentials in the environment,
-not YAML or URLs. `PHOENIX_API_KEY` is sent as a Bearer token.
+Set `trace.phoenix.base_url` in YAML, without `/v1`. If omitted, Compass uses
+`PHOENIX_ENDPOINT`, then defaults to `http://localhost:6006`. Deployment path
+prefixes, including Phoenix Cloud space paths, are preserved.
 
-The loader maps OpenInference inputs, outputs, span kinds, model names, token
-usage (including cache reads and writes), costs, tool schemas, and tool results.
-Missing payloads remain omitted; explicit JSON null remains null. Only an
-explicit error status marks a tool result as an error. Trace content is sent to
-your configured inference provider during analysis; see [data access](../model-access.md#where-data-goes).
+Keep API keys in `.env`. Compass sends `PHOENIX_API_KEY` as a Bearer token.
+
+Your server must support the project `traces`, `spans`, `trace_annotations`,
+and `span_annotations` endpoints under `/v1/projects/{project_identifier}/`.
+Check your deployment's `/openapi.json` for its API.
+
+## Trace data
+
+Compass maps inputs, outputs, span kinds, model names, token usage, costs,
+tool schemas, and tool results into its trace format. Token usage includes
+cache reads and writes. Missing payloads stay omitted, and explicit JSON null
+stays null. Only an explicit error status marks a tool result as an error.
+
+Trace and span annotations, including notes, are stored in `evaluator_results`.
+Client 2.13 has no method for reading trace annotations, so Compass reads them
+through the REST API.
+
+Within each session, Compass orders traces by start time and ID and combines
+their recorded conversations. It prefixes span IDs with their trace IDs and
+removes repeated conversation history when it can recover the recorded turns.
+Raw span data, including events and OpenInference attributes, stays under
+`attributes.phoenix`. Source pointers retain the Phoenix trace IDs.
+
+Compass stops ingestion on missing parents, duplicate span IDs, parent cycles,
+malformed responses, or repeated pagination cursors.
+
+Trace content is sent to your configured inference provider during analysis.
+See [data access](../model-access.md#where-data-goes).
 
 ## Client license
 
