@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from compass.cli.main import _check_environment, _configured_trace_loader, get_config
+from compass.cli.main import SetupError, _check_environment, _configured_trace_loader, get_config
 from compass.compass_signals.tool_issues.signal import detect_trace, to_tool_issue_trace
 from trace_ingest.loaders.helper.merge import Record, assemble
 from trace_ingest.loaders.phoenix import (
@@ -359,7 +359,7 @@ def test_cli_config_loader_selection_and_time_validation(monkeypatch, tmp_path):
             "--trace.phoenix.project",
             "default",
             "--trace.phoenix.base-url",
-            "http://localhost:6006",
+            "https://phoenix.test",
             "--trace.phoenix.from-timestamp",
             START.isoformat(),
             "--trace.phoenix.to-timestamp",
@@ -371,6 +371,14 @@ def test_cli_config_loader_selection_and_time_validation(monkeypatch, tmp_path):
     assert _check_environment(run) == "model-key"
     loader = _configured_trace_loader(run.trace)
     assert isinstance(loader, PhoenixTraceLoader) and loader.config.max_traces == 3
+    monkeypatch.setattr("compass.cli.main.load_dotenv", lambda: None)
+    monkeypatch.delenv("PHOENIX_ENDPOINT", raising=False)
+    assert run.trace.phoenix is not None
+    run.trace.phoenix.base_url = None
+    with pytest.raises(SetupError, match="PHOENIX_ENDPOINT"):
+        _check_environment(run)
+    monkeypatch.setenv("PHOENIX_ENDPOINT", "https://phoenix.test")
+    assert _check_environment(run) == "model-key"
     with pytest.raises(ValueError, match="timezone"):
         PhoenixTraceConfig(
             project="default", from_timestamp=START.replace(tzinfo=None), to_timestamp=END
@@ -399,6 +407,23 @@ def test_nulls_empty_tools_and_unreported_usage_stay_distinct():
     absent = normalize([span(kind="LLM")]).root_spans[0]
     assert absent.input is UNSET and absent.output is UNSET
     assert absent.tool_definitions is UNSET
+
+
+@pytest.mark.parametrize("endpoint", [None, "", "   "])
+def test_missing_endpoint_fails_before_any_request(monkeypatch, endpoint):
+    monkeypatch.delenv("PHOENIX_ENDPOINT", raising=False)
+    if endpoint is not None:
+        monkeypatch.setenv("PHOENIX_ENDPOINT", endpoint)
+    source = PhoenixTraceConfig(
+        project="default", from_timestamp=START, to_timestamp=END, base_url=endpoint
+    )
+    with transport(
+        lambda request: pytest.fail("Missing endpoint must not make a request")
+    ) as client:
+        with pytest.raises(
+            PhoenixTraceLoadError, match="set trace.phoenix.base_url.*PHOENIX_ENDPOINT"
+        ):
+            PhoenixTraceLoader(source, client).load()
 
 
 def test_endpoint_environment_and_invalid_urls(monkeypatch):

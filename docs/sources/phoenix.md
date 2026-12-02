@@ -23,7 +23,7 @@ model: openai/gpt-5.2
 max_tokens: 16384
 trace:
   phoenix:
-    base_url: http://localhost:6006
+    base_url: https://phoenix.example.com
     project: default
     from_timestamp: 2026-11-01T00:00:00Z
     to_timestamp: 2026-11-02T00:00:00Z
@@ -71,9 +71,10 @@ a trace separate and record a `conflicting_session_ids` loss.
 
 ## Endpoint and authentication
 
-Set `trace.phoenix.base_url` in YAML, without `/v1`. If omitted, Compass uses
-`PHOENIX_ENDPOINT`, then defaults to `http://localhost:6006`. Deployment path
-prefixes, including Phoenix Cloud space paths, are preserved.
+Set `trace.phoenix.base_url` in YAML, without `/v1`. You can also set
+`PHOENIX_ENDPOINT` in the environment. The YAML setting takes priority.
+Compass requires an endpoint and stops with an error if neither is set.
+Deployment path prefixes, including Phoenix Cloud space paths, are preserved.
 
 Keep API keys in `.env`. Compass sends `PHOENIX_API_KEY` as a Bearer token.
 

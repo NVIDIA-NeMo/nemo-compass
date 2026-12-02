@@ -141,9 +141,15 @@ class PhoenixTraceLoader:
 
     def load(self) -> TraceSnapshot:
         self._snapshot = None
-        self._base_url = (
-            self.config.base_url or os.environ.get("PHOENIX_ENDPOINT") or "http://localhost:6006"
-        ).rstrip("/")
+        self._base_url = (self.config.base_url or "").strip() or os.environ.get(
+            "PHOENIX_ENDPOINT", ""
+        ).strip()
+        if not self._base_url:
+            raise PhoenixTraceLoadError(
+                "Phoenix endpoint is required; set trace.phoenix.base_url in YAML "
+                "or PHOENIX_ENDPOINT"
+            )
+        self._base_url = self._base_url.rstrip("/")
         key = os.environ.get("PHOENIX_API_KEY", "").strip()
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         try:
