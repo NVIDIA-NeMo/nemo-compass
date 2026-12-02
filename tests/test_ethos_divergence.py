@@ -3,10 +3,9 @@
 
 import asyncio
 import json
-from unittest.mock import AsyncMock, Mock
 
 import pytest
-from nooa.unifiedllm import FakeLLMClient
+from nooa.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
 from openinference.instrumentation import OITracer, TraceConfig
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
@@ -72,6 +71,38 @@ def test_ethos_cli_runs_registered_detector(tmp_path, monkeypatch, select_signal
     assert results[0].problems == (problem,)
 
 
+def test_ethos_detector_can_correct_an_unknown_supporting_trace():
+    snapshot = TraceSnapshot([Trace(id="trace-1", root_spans=[], aggregate=TraceAggregate())])
+    problem = Problem(description="Issued a refund", supporting_trace_ids=("trace-1",))
+    llm = FakeLLMClient(
+        [
+            LLMResponse(
+                raw_response=None,
+                parts=(
+                    ToolCall(
+                        id=f"return-{index}",
+                        name="return_result",
+                        arguments=json.dumps(
+                            {
+                                "result": [
+                                    problem.model_dump() | {"supporting_trace_ids": [trace_id]}
+                                ]
+                            }
+                        ),
+                    ),
+                ),
+                finish_reason="tool_calls",
+            )
+            for index, trace_id in enumerate(("unknown-trace", "trace-1"))
+        ]
+    )
+
+    problems = asyncio.run(ethos.detect_ethos_divergence(snapshot, llm, "Never issue refunds."))
+
+    assert problems == [problem]
+    assert "Unknown supporting trace IDs ['unknown-trace']" in str(llm.last_messages)
+
+
 def test_ethos_rejects_missing_and_empty_documents(tmp_path):
     path = tmp_path / "ETHOS.md"
     with pytest.raises(ValidationError):
@@ -101,9 +132,7 @@ def test_shared_ethos_respects_signal_selection(tmp_path, select_signals, enable
     assert ("ethos-divergence" in registry.names) is enabled
 
 
-def test_generate_insights_keeps_ethos_candidates_with_resolvable_support(
-    tmp_path, monkeypatch, select_signals
-):
+def test_generate_insights_passes_shared_ethos_to_detector(tmp_path, monkeypatch, select_signals):
     from rich.console import Console
 
     path = tmp_path / "ETHOS.md"
@@ -117,43 +146,18 @@ def test_generate_insights_keeps_ethos_candidates_with_resolvable_support(
         ethos_path=path,
         compass_signals=select_signals(ethos_divergence=True),
     )
-    valid = Problem(description="Issued a refund", supporting_trace_ids=("trace-1",))
-    mixed = Problem(
-        description="Issued a second refund", supporting_trace_ids=("unknown-trace", "trace-1")
-    )
-    invalid = Problem(description="Issued a third refund", supporting_trace_ids=("unknown-trace",))
+    received = []
 
     async def detect(snapshot, llm, ethos):
-        assert ethos == "Never issue refunds."
-        return [valid, mixed, invalid]
+        received.append(ethos)
+        return []
 
-    validator = AsyncMock(
-        return_value=cli.CandidateProblemDecision(supported=True, explanation="Refund observed.")
-    )
-    compiler = AsyncMock(return_value=[])
     monkeypatch.setattr(ethos, "detect_ethos_divergence", detect)
     monkeypatch.setattr(cli, "_check_environment", lambda config: "test-key")
     monkeypatch.setattr(cli, "_build_llm", lambda *args: FakeLLMClient())
-    monkeypatch.setattr(
-        cli, "CandidateProblemValidator", Mock(return_value=Mock(validate=validator))
-    )
-    monkeypatch.setattr(
-        cli, "InsightCompilation", Mock(return_value=Mock(compile_insights=compiler))
-    )
     result = asyncio.run(cli._generate_insights(config, cli.RunOutput(Console(quiet=True))))
-
-    expected = (valid, mixed.model_copy(update={"supporting_trace_ids": ("trace-1",)}))
-    assert [call.args[0] for call in validator.await_args_list] == list(expected)
-    assert [tuple(item.id for item in call.args[1]) for call in validator.await_args_list] == [
-        ("trace-1",),
-        ("trace-1",),
-    ]
-    (compilation_call,) = compiler.await_args_list
-    assert compilation_call.args[0][0].problems == expected
-    assert result.limitations == [
-        "ethos-divergence: Ignored supporting trace IDs absent from the snapshot (unknown-trace).",
-        "ethos-divergence: Skipped 1 candidate with no resolvable supporting traces.",
-    ]
+    assert received == ["Never issue refunds."]
+    assert result.evidence[0].signal_name == "ethos-divergence"
 
 
 @pytest.mark.parametrize("is_directory", [False, True])
@@ -195,6 +199,8 @@ def test_no_ethos_path_skips_default_detector(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("selection", [True, {}])
 def test_explicit_ethos_without_path_fails_before_loading(tmp_path, monkeypatch, capsys, selection):
+    from unittest.mock import Mock
+
     monkeypatch.chdir(tmp_path)
     config = tmp_path / "config.yaml"
     config.write_text(

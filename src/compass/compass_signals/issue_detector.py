@@ -3,13 +3,30 @@
 
 from __future__ import annotations
 
-from nooa import Agent
+from nooa import Agent, strategy
+from nooa.config import CodeActConfig
+from nooa.strategies import CodeActStrategy, CurrentCall
+from nooa.strategy_validation import InvariantError
 
 from compass.compass_signals.compass_signals import Problem
 from compass.traces import TraceSnapshot
 
 
+def _validate_supporting_trace_ids(
+    _agent: Agent, problems: list[Problem], call: CurrentCall
+) -> None:
+    snapshot: TraceSnapshot = call.bound_parameters()["trace_snapshot"]
+    cited = {trace_id for problem in problems for trace_id in problem.supporting_trace_ids}
+    if cited and (missing := cited.difference(snapshot.traces_by_id)):
+        raise InvariantError(
+            f"Unknown supporting trace IDs {sorted(missing)}. Use exact IDs from trace_snapshot."
+        )
+
+
 class IssueDetector(Agent):
+    @strategy(
+        CodeActStrategy(config=CodeActConfig(postconditions=[_validate_supporting_trace_ids]))
+    )
     async def detect_issues(
         self, trace_snapshot: TraceSnapshot, issue_description: str, **extra: object
     ) -> list[Problem]:  # ty: ignore[empty-body] -- Nooa generates the ellipsis method at runtime.
