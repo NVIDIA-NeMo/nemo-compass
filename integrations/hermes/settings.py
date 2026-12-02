@@ -84,7 +84,8 @@ def model_from_hermes(cfg: dict[str, Any]) -> tuple[str, str]:
         return "", ""
     prefix = _NATIVE_PREFIX.get(provider)
     if prefix:
-        return f"{prefix}/{name}", ""
+        # Keep an explicit base_url (a proxy or gateway); without one LiteLLM uses the provider's own.
+        return f"{prefix}/{name}", base_url
     # Everything else Hermes talks to over an OpenAI-compatible endpoint.
     return f"openai/{name}", base_url or _DEFAULT_BASE.get(provider, "")
 

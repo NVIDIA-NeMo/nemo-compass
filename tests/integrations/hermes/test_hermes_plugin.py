@@ -72,6 +72,15 @@ def test_manifest_has_vendor_prefix_and_semver_floor():
             {"default": "anthropic/claude-opus", "provider": "openrouter"},
             ("openrouter/anthropic/claude-opus", ""),
         ),
+        # An explicit base_url is kept for native providers too (catalog review, PR #162180).
+        (
+            {"default": "fixture", "provider": "anthropic", "base_url": "http://127.0.0.1:8765/v1"},
+            ("anthropic/fixture", "http://127.0.0.1:8765/v1"),
+        ),
+        (
+            {"default": "a/b", "provider": "openrouter", "base_url": "http://gw/api/v1"},
+            ("openrouter/a/b", "http://gw/api/v1"),
+        ),
         (
             {"default": "nemotron", "provider": "custom", "base_url": "http://x/v1"},
             ("openai/nemotron", "http://x/v1"),
@@ -162,6 +171,7 @@ def test_child_env_carries_only_compass_settings(hermes, monkeypatch):
     assert env["COMPASS_API_KEY"] == "test-key"
     assert env["COMPASS_MODEL"] == "openai/nvidia/nemotron-3.5-super"
     assert env["LITELLM_LOCAL_MODEL_COST_MAP"] == "True"  # no price-list download at startup
+    assert env["LITELLM_MODE"] == "PRODUCTION"  # LiteLLM must not load Hermes's .env at import
     assert not any(k.startswith("COMPASS_TELEMETRY") for k in env)
     # The child must see the same packages as Hermes (bare interpreter + sys.path).
     import yaml as _y

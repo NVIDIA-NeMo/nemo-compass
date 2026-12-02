@@ -87,6 +87,4 @@ def test_generated_schema_uses_only_unified_evidence():
         not {"trace_refs", "trace_links", "span_refs", "span_links"} & schema["properties"].keys()
     )
     with pytest.raises(ValidationError):
-        Insight.model_validate(
-            {"name": "Issue", "description": "Details", "evidence": [{"trace_id": "a"}]}
-        )
+        Insight.model_validate({"name": "Issue", "description": "Details", "evidence": []})

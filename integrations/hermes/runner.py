@@ -67,6 +67,9 @@ def child_env(settings: Settings) -> dict[str, str]:
     env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p and os.path.isdir(p))
     # LiteLLM otherwise downloads its model price list from GitHub each time Compass starts.
     env["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+    # Set to PROD mode, rather than DEV mode so LiteLLM does not search around for .env files which
+    # may inadvertently find keys from Hermes .env file, which it should not have access to
+    env["LITELLM_MODE"] = "PRODUCTION"
     env[API_KEY_ENV] = settings.api_key
     env["COMPASS_MODEL"] = settings.model
     if settings.api_base:
