@@ -5,7 +5,7 @@ import asyncio
 import json
 
 import pytest
-from nooa.unifiedllm import FakeLLMClient
+from nooa.unifiedllm import FakeLLMClient, LLMResponse, ToolCall
 from openinference.instrumentation import OITracer, TraceConfig
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
@@ -69,6 +69,38 @@ def test_ethos_cli_runs_registered_detector(tmp_path, monkeypatch, select_signal
     assert len(results) == 1
     assert results[0].signal_name == "ethos-divergence"
     assert results[0].problems == (problem,)
+
+
+def test_ethos_detector_can_correct_an_unknown_supporting_trace():
+    snapshot = TraceSnapshot([Trace(id="trace-1", root_spans=[], aggregate=TraceAggregate())])
+    problem = Problem(description="Issued a refund", supporting_trace_ids=("trace-1",))
+    llm = FakeLLMClient(
+        [
+            LLMResponse(
+                raw_response=None,
+                parts=(
+                    ToolCall(
+                        id=f"return-{index}",
+                        name="return_result",
+                        arguments=json.dumps(
+                            {
+                                "result": [
+                                    problem.model_dump() | {"supporting_trace_ids": [trace_id]}
+                                ]
+                            }
+                        ),
+                    ),
+                ),
+                finish_reason="tool_calls",
+            )
+            for index, trace_id in enumerate(("unknown-trace", "trace-1"))
+        ]
+    )
+
+    problems = asyncio.run(ethos.detect_ethos_divergence(snapshot, llm, "Never issue refunds."))
+
+    assert problems == [problem]
+    assert "Unknown supporting trace IDs ['unknown-trace']" in str(llm.last_messages)
 
 
 def test_ethos_rejects_missing_and_empty_documents(tmp_path):

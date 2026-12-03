@@ -217,8 +217,6 @@ class UserSentimentCompassSignal:
                 user_messages=candidates,
                 screening={trace_id: screening[trace_id] for trace_id in candidates},
             )
-            if any(set(problem.supporting_trace_ids) - candidates.keys() for problem in problems):
-                raise ValueError("User sentiment findings must cite only supplied candidate traces")
         return CompassSignalResult(
             signal_name=self.name,
             problems=tuple(problems),
