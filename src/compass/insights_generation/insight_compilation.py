@@ -350,11 +350,9 @@ class InsightCompilation(Agent):
            evidence scan to the application.
 
         If you cannot prepare a reliable search, return the insight with
-        predicate=None, checks=[], and the reason in unresolved_reason. For
-        example, if a trace establishes an 18-second wait but you cannot build
-        an unknown test for missing timestamps, keep the 18-second citation
-        and explain the search limitation. The application keeps the checked
-        citations when a search is skipped or fails.
+        predicate=None, checks=[], and the reason in unresolved_reason.
+        Preserve the checked citations that already support the finding.
+        The application keeps those citations when a search is skipped or fails.
         """
         ...
 
