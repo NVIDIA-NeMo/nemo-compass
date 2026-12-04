@@ -9,9 +9,7 @@ from datetime import datetime
 from typing import Literal
 
 from nooa import Agent, no_trace, strategy
-from nooa.config import CodeActConfig
 from nooa.strategies import CodeActStrategy
-from nooa.strategy_validation import InvariantError
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.json_schema import SkipJsonSchema
 
@@ -155,22 +153,6 @@ class EvidenceCompletion(BaseModel):
         )
 
 
-def _validate_completions(
-    _agent: Agent, completions: list[EvidenceCompletion], _call: object
-) -> None:
-    """Reject invalid returns while the agent can still fix them in Python."""
-    for completion in completions:
-        try:
-            completion.validate_result()
-        except Exception as error:
-            raise InvariantError(
-                f"{completion.insight.name}: {error}. "
-                "Inside Python, call return_result with the EvidenceCompletion objects you "
-                "created. JSON cannot preserve their functions. If you cannot check the evidence, "
-                "return predicate=None and checks=[]. Explain why in unresolved_reason."
-            ) from error
-
-
 class InsightCompilation(Agent):
     @no_trace
     async def compile_insights(
@@ -187,7 +169,7 @@ class InsightCompilation(Agent):
         return [completion.apply(trace_snapshot, run_timestamp) for completion in completions]
 
     @no_trace
-    @strategy(CodeActStrategy(config=CodeActConfig(postconditions=[_validate_completions])))
+    @strategy(CodeActStrategy())
     async def _compile_insights(
         self,
         compass_signals: list[CompassSignalResult],
@@ -318,11 +300,9 @@ class InsightCompilation(Agent):
         Preserve existing evidence spans when their traces are unavailable.
         Leave all evidence url fields unset; the application resolves URLs after compilation.
 
-        After validating, narrowing, and merging insights, find all traces that support
-        each final claim. Keep only checked examples and existing references in evidence.
-        The application adds further matches. Use this workflow for every snapshot
-        size. Review examples to develop the function below. Manual review and
-        similarity search cannot replace it.
+        Finish the claim review before preparing the search for additional evidence.
+        Keep each supported insight with its checked examples and existing citations.
+        A finding can be supported even when a search for more examples is incomplete.
 
         1. Define the claim. State in your working analysis what the recorded data
            must show:
@@ -364,35 +344,15 @@ class InsightCompilation(Agent):
            If a supplied example fails, investigate the function, extracted data,
            and reference. Do not relax the claim just to make the example pass.
 
-        4. Create EvidenceCompletion(insight=initial_insight, predicate=predicate,
-           checks=checks). Run .scan(trace_snapshot) on this object. It runs the
-           example checks and checks the returned fields and cited span IDs. It
-           scans every trace, including those outside candidate_trace_ids.
+        4. Return one EvidenceCompletion per final insight, including existing
+           insights. Pass the Python objects to return_result so their functions
+           survive the return. Leave validation of the examples and the full
+           evidence scan to the application.
 
-           If execution or checks fail, change the predicate at most once. Rerun
-           the checks and scan after that change. If it still fails, return the
-           insight with predicate=None and checks=[]. Explain why in unresolved_reason.
-           Discard all proposed additions. A broken function returning zero matches
-           does not prove there are none.
-
-        Return the EvidenceCompletion objects you created through return_result
-        inside Python. Do not add their matches to evidence yourself. You can
-        fix a rejected return while your Python variables still exist. Fixing how
-        you return an existing function does not count as changing it.
-
-        The application reruns checks and scans before adding trace IDs without
-        duplicates. It keeps the supporting span IDs and sets updated_date to
-        run_timestamp if the scan adds a new trace. If a scan fails, it keeps existing
-        references. If some traces are unknown, it adds matches and warns that
-        coverage is incomplete.
-        Only set unresolved_reason when returning no predicate or checks.
-
-        A span's existence does not prove it supports the claim. A completed scan
-        covers this snapshot under the checked function. It does not prove that
-        the function found every supporting trace. Note these limits in your working analysis.
-
-        Return one EvidenceCompletion per final insight.
-        Include existing insights.
+        If you cannot prepare a reliable search, return the insight with
+        predicate=None, checks=[], and the reason in unresolved_reason.
+        Preserve the checked citations that already support the finding.
+        The application keeps those citations when a search is skipped or fails.
         """
         ...
 

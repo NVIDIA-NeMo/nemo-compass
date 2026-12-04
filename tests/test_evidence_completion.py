@@ -171,108 +171,23 @@ def response(name, arguments, call_id):
     )
 
 
-@pytest.mark.parametrize(
-    "invalid_return, diagnostic",
-    [
-        (None, "Without a predicate"),
-        ("EvidenceCompletion(insight=completion.insight)", "Without a predicate"),
-        (
-            "completion.model_copy(update={'unresolved_reason': 'partial'})",
-            "unresolved_reason=None",
-        ),
-        (
-            "completion.model_copy(update={'predicate': None, 'unresolved_reason': 'cannot check'})",
-            "Without a predicate",
-        ),
-        ("completion.model_copy(update={'checks': []})", "Checks must include"),
-        (
-            "completion.model_copy(update={'predicate': lambda t: {'status': 'match', "
-            "'witness_span_ids': (t.root_spans[0].id,)}})",
-            "expected no_match, got match",
-        ),
-        ("completion.model_copy(update={'predicate': lambda t: 1 / 0})", "division by zero"),
-        (
-            "completion.model_copy(update={'predicate': lambda t: {'status': 'match', "
-            "'witness_span_ids': ('invented',)}})",
-            "Cited span ID does not exist",
-        ),
-    ],
-)
-def test_invalid_return_can_be_fixed_in_same_python_session(
-    completion_case, invalid_return, diagnostic
-):
+def test_compilation_keeps_finding_when_search_lacks_unknown_check(completion_case):
     insight, checks, snapshot = completion_case
-    prepare = (
+    code = (
         "import json\nfrom compass.traces import UNSET\n"
         + inspect.getsource(truncated_enrich)
         + "\nchecks = [(trace_snapshot.get_trace_by_id(i), expected) for i, expected in "
-        + repr([(t.id, expected) for t, expected in checks])
-        + "]\ncompletion = EvidenceCompletion(insight=existing_insights[0], "
-        "predicate=truncated_enrich, checks=checks)\noriginal_predicate = completion.predicate"
+        + repr([(item.id, expected) for item, expected in checks if expected != "unknown"])
+        + f"]\ninsight = Insight.model_validate_json({insight.model_dump_json()!r})\n"
+        "return_result([EvidenceCompletion(insight=insight, predicate=truncated_enrich, checks=checks)])"
     )
-    invalid = (
-        response("return_result", {"result": [{"insight": insight.model_dump()}]}, "invalid")
-        if invalid_return is None
-        else response("execute_python", {"code": f"return_result([{invalid_return}])"}, "invalid")
-    )
-    llm = FakeLLMClient(
-        [
-            response("execute_python", {"code": prepare}, "prepare"),
-            invalid,
-            response(
-                "execute_python",
-                {
-                    "code": "assert completion.predicate is original_predicate\n"
-                    "return_result([completion])"
-                },
-                "correct",
-            ),
-        ]
-    )
-    with pytest.warns(UserWarning, match="1 of 6 traces"):
+    llm = FakeLLMClient([response("execute_python", {"code": code}, "submit")])
+    with pytest.warns(UserWarning, match="Checks must include expected results"):
         result = asyncio.run(
-            InsightCompilation(llm=llm).compile_insights([], snapshot, [insight], RUN_TIMESTAMP)
+            InsightCompilation(llm=llm).compile_insights([], snapshot, [], RUN_TIMESTAMP)
         )
-    assert result == [
-        insight.model_copy(
-            update={
-                "evidence": [
-                    *insight.evidence,
-                    TraceEvidence(
-                        trace_id="additional", spans=[SpanEvidence(span_id="additional-span")]
-                    ),
-                ],
-                "updated_date": RUN_TIMESTAMP,
-            }
-        )
-    ]
-    assert llm.call_count == 3
-    assert diagnostic in str(llm.last_messages)
-    assert "JSON cannot preserve their functions" in str(llm.last_messages)
-
-
-def test_skipping_the_scan_requires_nonblank_reason(completion_case):
-    insight, _, snapshot = completion_case
-    valid_reason = "The traces do not record the user intent"
-    llm = FakeLLMClient(
-        [
-            response(
-                "return_result",
-                {"result": [{"insight": insight.model_dump(), "unresolved_reason": "   "}]},
-                "abstain",
-            ),
-            response(
-                "return_result",
-                {"result": [{"insight": insight.model_dump(), "unresolved_reason": valid_reason}]},
-                "correct",
-            ),
-        ]
-    )
-    with pytest.warns(UserWarning, match=valid_reason):
-        assert asyncio.run(
-            InsightCompilation(llm=llm).compile_insights([], snapshot, [insight], RUN_TIMESTAMP)
-        ) == [insight]
-    assert llm.call_count == 2
+    assert result == [insight]
+    assert llm.call_count == 1
 
 
 @pytest.mark.parametrize("ethos", [None, "Prefer reliable delivery over decorative formatting."])
