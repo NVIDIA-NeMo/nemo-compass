@@ -14,7 +14,7 @@
 3. Once a candidate is ready, run
    [Publish release](https://github.com/NVIDIA-NeMo/nemo-compass/actions/workflows/publish-release.yaml)
    on `main` with its RC tag. This rebuilds and validates the final package, stages its
-   wheel in NGC, and publishes the GitHub release.
+   wheel in NGC, publishes the GitHub release, and then publishes the wheel to PyPI.
 
 For failures, use **Re-run failed jobs** on the original run. If a partial draft was
 left behind, delete only that unpublished draft and keep its tag before retrying.

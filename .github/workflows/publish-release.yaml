@@ -96,3 +96,56 @@ jobs:
           ACTION: publish
           CANDIDATE: ${{ inputs.candidate }}
         run: python3 tools/release.py finish
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: [release, stage-ngc]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      id-token: write
+    steps:
+      - name: Publish to PyPI
+        env:
+          URL: https://hooks.aire.nvidia.com/v1/projects/nemo-compass/releases/${{ needs.release.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Sends one request with a fresh OIDC token and prints the HTTP status (000 if none).
+          request() {
+            local token
+            token=$(curl -sSf --max-time 30 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://hooks.aire.nvidia.com" | jq -r .value) || { echo 000; return; }
+            curl -sS --max-time 60 -X "$1" -H "Authorization: Bearer $token" \
+              -D headers.txt -o body.json -w '%{http_code}' "$URL" || true
+          }
+          method=PUT
+          while true; do
+            : > headers.txt
+            : > body.json
+            code=$(request "$method")
+            case $code in
+              200 | 202)
+                method=GET
+                status=$(jq -r .status body.json)
+                echo "Release $status (attempt $(jq -r .attempt body.json))"
+                if [[ $status == succeeded ]]; then exit 0; fi
+                if [[ $status == failed ]]; then
+                  echo "::error title=$(jq -r .error.code body.json)::$(jq -r .error.message body.json)"
+                  exit 1
+                fi
+                ;;
+              404 | 401 | 403 | 422)
+                # Right after a PUT, the new run can take a moment to show up.
+                if [[ $code == 404 && $method == GET ]]; then
+                  echo "Waiting for the run to start"
+                else
+                  echo "::error::The request was refused ($code): $(jq -r '.detail // empty' body.json 2>/dev/null || true)"
+                  exit 1
+                fi
+                ;;
+              *) echo "The release service is unavailable ($code); retrying" ;;
+            esac
+            wait=$(awk 'tolower($1) == "retry-after:" { print $2 + 0 }' headers.txt)
+            sleep "${wait:-10}"
+          done
