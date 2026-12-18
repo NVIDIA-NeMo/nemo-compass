@@ -106,46 +106,45 @@ jobs:
       id-token: write
     steps:
       - name: Publish to PyPI
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           URL: https://hooks.aire.nvidia.com/v1/projects/nemo-compass/releases/${{ needs.release.outputs.version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Sends one request with a fresh OIDC token and prints the HTTP status (000 if none).
-          request() {
-            local token
-            token=$(curl -sSf --max-time 30 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://hooks.aire.nvidia.com" | jq -r .value) || { echo 000; return; }
-            curl -sS --max-time 60 -X "$1" -H "Authorization: Bearer $token" \
-              -D headers.txt -o body.json -w '%{http_code}' "$URL" || true
-          }
-          method=PUT
-          while true; do
-            : > headers.txt
-            : > body.json
-            code=$(request "$method")
-            case $code in
-              200 | 202)
-                method=GET
-                status=$(jq -r .status body.json)
-                echo "Release $status (attempt $(jq -r .attempt body.json))"
-                if [[ $status == succeeded ]]; then exit 0; fi
-                if [[ $status == failed ]]; then
-                  echo "::error title=$(jq -r .error.code body.json)::$(jq -r .error.message body.json)"
-                  exit 1
-                fi
-                ;;
-              404 | 401 | 403 | 422)
-                # Right after a PUT, the new run can take a moment to show up.
-                if [[ $code == 404 && $method == GET ]]; then
-                  echo "Waiting for the run to start"
-                else
-                  echo "::error::The request was refused ($code): $(jq -r '.detail // empty' body.json 2>/dev/null || true)"
-                  exit 1
-                fi
-                ;;
-              *) echo "The release service is unavailable ($code); retrying" ;;
-            esac
-            wait=$(awk 'tolower($1) == "retry-after:" { print $2 + 0 }' headers.txt)
-            sleep "${wait:-10}"
-          done
+        with:
+          script: |
+            const sleep = (seconds) => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+            let method = 'PUT';
+            while (true) {
+              // A fresh token for each request, since tokens are short-lived.
+              const token = await core.getIDToken('https://hooks.aire.nvidia.com');
+              let response;
+              try {
+                response = await fetch(process.env.URL, {
+                  method,
+                  headers: { Authorization: `Bearer ${token}` },
+                  signal: AbortSignal.timeout(60_000),
+                });
+              } catch (error) {
+                core.info(`The release service is unreachable (${error.message}); retrying`);
+                await sleep(10);
+                continue;
+              }
+              const body = await response.json().catch(() => ({}));
+              if (response.status === 200 || response.status === 202) {
+                method = 'GET';
+                core.info(`Release ${body.status} (attempt ${body.attempt})`);
+                if (body.status === 'succeeded') return;
+                if (body.status === 'failed') {
+                  core.setFailed(`${body.error.code}: ${body.error.message}`);
+                  return;
+                }
+              } else if (response.status === 404 && method === 'GET') {
+                // Right after a PUT, the new run can take a moment to show up.
+                core.info('Waiting for the run to start');
+              } else if ([401, 403, 404, 422].includes(response.status)) {
+                core.setFailed(`The request was refused (${response.status}): ${body.detail ?? ''}`);
+                return;
+              } else {
+                core.info(`The release service is unavailable (${response.status}); retrying`);
+              }
+              await sleep(Number(response.headers.get('retry-after')) || 10);
+            }
